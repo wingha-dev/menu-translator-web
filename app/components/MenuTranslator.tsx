@@ -10,11 +10,50 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-import { fileToDataUrl } from "@/lib/file";
+import { compressImageToDataUrl } from "@/lib/file";
 import type { MenuItem } from "@/lib/types/menu";
 
 import { DishCard } from "./DishCard";
 import { Header, TARGET_LANGUAGES } from "./Header";
+
+type TranslateResponse = {
+  items?: MenuItem[];
+  error?: string;
+};
+
+async function readJsonResponse(response: Response): Promise<TranslateResponse> {
+  const raw = await response.text();
+
+  if (!raw.trim()) {
+    throw new Error(
+      response.ok
+        ? "Empty response from server."
+        : `Request failed (${response.status}).`,
+    );
+  }
+
+  try {
+    return JSON.parse(raw) as TranslateResponse;
+  } catch {
+    const lower = raw.toLowerCase();
+
+    if (
+      response.status === 413 ||
+      lower.includes("request entity too large") ||
+      lower.includes("payload too large")
+    ) {
+      throw new Error(
+        "Image is too large to upload. Try a clearer, closer photo.",
+      );
+    }
+
+    throw new Error(
+      response.ok
+        ? "Server returned an unexpected response."
+        : raw.slice(0, 160) || `Request failed (${response.status}).`,
+    );
+  }
+}
 
 export function MenuTranslator() {
   const [targetLanguage, setTargetLanguage] = useState("en");
@@ -77,7 +116,8 @@ export function MenuTranslator() {
     setErrorMessage(null);
 
     try {
-      const image = await fileToDataUrl(selectedFile);
+      const { dataUrl: image, mimeType } =
+        await compressImageToDataUrl(selectedFile);
 
       const response = await fetch("/api/translate", {
         method: "POST",
@@ -85,14 +125,11 @@ export function MenuTranslator() {
         body: JSON.stringify({
           image,
           targetLanguage,
-          mimeType: selectedFile.type,
+          mimeType,
         }),
       });
 
-      const data = (await response.json()) as {
-        items?: MenuItem[];
-        error?: string;
-      };
+      const data = await readJsonResponse(response);
 
       if (!response.ok) {
         throw new Error(data.error ?? "Translation failed.");

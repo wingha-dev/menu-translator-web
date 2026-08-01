@@ -54,8 +54,36 @@ type TranslateRequestBody = {
   mimeType?: string;
 };
 
+function jsonError(error: string, status: number) {
+  return NextResponse.json({ error }, { status });
+}
+
+function getErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message) {
+    return error.message;
+  }
+
+  if (typeof error === "string" && error.trim()) {
+    return error;
+  }
+
+  return "Failed to translate menu.";
+}
+
+function isPayloadTooLargeError(error: unknown): boolean {
+  const message = getErrorMessage(error).toLowerCase();
+  return (
+    message.includes("request entity too large") ||
+    message.includes("payload too large") ||
+    message.includes("body exceeded") ||
+    message.includes("entity too large")
+  );
+}
+
 function parseImagePayload(image: string, mimeType?: string) {
-  const dataUrlMatch = image.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+  const dataUrlMatch = image.match(
+    /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/,
+  );
 
   if (dataUrlMatch) {
     return {
@@ -70,28 +98,48 @@ function parseImagePayload(image: string, mimeType?: string) {
   };
 }
 
+async function readRequestBody(
+  request: NextRequest,
+): Promise<TranslateRequestBody> {
+  try {
+    return (await request.json()) as TranslateRequestBody;
+  } catch (error) {
+    const message = getErrorMessage(error);
+
+    if (isPayloadTooLargeError(error)) {
+      throw Object.assign(new Error("Request Entity Too Large"), {
+        status: 413,
+      });
+    }
+
+    // Non-JSON / malformed bodies (e.g. plain-text gateway errors).
+    throw Object.assign(
+      new Error(
+        message.startsWith("Unexpected token")
+          ? "Invalid request body. Please upload a smaller image and try again."
+          : `Invalid JSON request body: ${message}`,
+      ),
+      { status: 400 },
+    );
+  }
+}
+
 export async function POST(request: NextRequest) {
   try {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      return NextResponse.json(
-        { error: "GEMINI_API_KEY is not configured." },
-        { status: 500 },
-      );
+      return jsonError("GEMINI_API_KEY is not configured.", 500);
     }
 
-    const body = (await request.json()) as TranslateRequestBody;
+    const body = await readRequestBody(request);
     const { image, targetLanguage, mimeType } = body;
 
     if (!image?.trim()) {
-      return NextResponse.json({ error: "image is required." }, { status: 400 });
+      return jsonError("image is required.", 400);
     }
 
     if (!targetLanguage?.trim()) {
-      return NextResponse.json(
-        { error: "targetLanguage is required." },
-        { status: 400 },
-      );
+      return jsonError("targetLanguage is required.", 400);
     }
 
     const { base64, mimeType: resolvedMimeType } = parseImagePayload(
@@ -127,27 +175,39 @@ Return only a JSON array of menu items. Include every readable item on the menu.
 
     const text = response.text;
     if (!text) {
-      return NextResponse.json(
-        { error: "No translation returned from the model." },
-        { status: 502 },
-      );
+      return jsonError("No translation returned from the model.", 502);
     }
 
-    const items = JSON.parse(text) as MenuItem[];
+    let items: MenuItem[];
+    try {
+      items = JSON.parse(text) as MenuItem[];
+    } catch {
+      return jsonError("Model returned invalid JSON.", 502);
+    }
 
     if (!Array.isArray(items)) {
-      return NextResponse.json(
-        { error: "Invalid menu format returned from the model." },
-        { status: 502 },
-      );
+      return jsonError("Invalid menu format returned from the model.", 502);
     }
 
     return NextResponse.json({ items });
   } catch (error) {
     console.error("Translate API error:", error);
-    return NextResponse.json(
-      { error: "Failed to translate menu." },
-      { status: 500 },
-    );
+
+    if (isPayloadTooLargeError(error)) {
+      return jsonError(
+        "Request Entity Too Large. Please upload a smaller image.",
+        413,
+      );
+    }
+
+    const status =
+      typeof error === "object" &&
+      error !== null &&
+      "status" in error &&
+      typeof (error as { status?: unknown }).status === "number"
+        ? (error as { status: number }).status
+        : 500;
+
+    return jsonError(getErrorMessage(error), status);
   }
 }
