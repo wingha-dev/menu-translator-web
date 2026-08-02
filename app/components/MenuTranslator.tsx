@@ -90,14 +90,22 @@ export function MenuTranslator() {
     }
   }
 
+  function isLikelyImageFile(file: File) {
+    if (file.type.startsWith("image/")) {
+      return true;
+    }
+
+    // Some mobile galleries omit MIME type; fall back to extension.
+    return /\.(jpe?g|png|gif|webp|heic|heif|bmp|avif)$/i.test(file.name);
+  }
+
   async function processImageFile(file: File | undefined | null) {
     if (!file) {
       return;
     }
 
-    if (!file.type.startsWith("image/")) {
+    if (!isLikelyImageFile(file)) {
       setErrorMessage("Please choose an image file.");
-      resetFileInputs();
       return;
     }
 
@@ -117,12 +125,26 @@ export function MenuTranslator() {
       );
     } finally {
       setIsProcessingImage(false);
-      resetFileInputs();
     }
   }
 
+  /**
+   * Shared change handler for camera + gallery inputs.
+   * Reads files[0] safely, bails if empty, then clears the input so the same
+   * photo can be selected again without missing the next change event.
+   */
   function handleFileInputChange(event: React.ChangeEvent<HTMLInputElement>) {
-    void processImageFile(event.target.files?.[0]);
+    const input = event.target;
+    const file = input.files && input.files.length > 0 ? input.files[0] : null;
+
+    // Reset immediately after reading so re-selecting the same image works.
+    input.value = "";
+
+    if (!file) {
+      return;
+    }
+
+    void processImageFile(file);
   }
 
   function clearImage() {
@@ -218,6 +240,7 @@ export function MenuTranslator() {
 
   const hiddenInputs = (
     <>
+      {/* Camera: capture="environment" opens the rear camera on mobile. */}
       <input
         ref={cameraInputRef}
         id="camera-input"
@@ -225,15 +248,20 @@ export function MenuTranslator() {
         accept="image/*"
         capture="environment"
         onChange={handleFileInputChange}
-        className="sr-only"
+        className="pointer-events-none fixed h-px w-px opacity-0"
+        tabIndex={-1}
+        aria-hidden="true"
       />
+      {/* Gallery: no capture attribute so mobile OS opens the photo picker. */}
       <input
         ref={galleryInputRef}
         id="gallery-input"
         type="file"
         accept="image/*"
         onChange={handleFileInputChange}
-        className="sr-only"
+        className="pointer-events-none fixed h-px w-px opacity-0"
+        tabIndex={-1}
+        aria-hidden="true"
       />
     </>
   );
@@ -325,7 +353,7 @@ export function MenuTranslator() {
                 className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-3 text-sm font-semibold text-zinc-800 transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-70"
               >
                 <Upload className="size-4" aria-hidden="true" />
-                Upload Image
+                Upload from Gallery
               </button>
             </div>
 
@@ -379,7 +407,7 @@ export function MenuTranslator() {
                 className="inline-flex items-center justify-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-3 text-sm font-medium text-zinc-700 shadow-sm transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-70"
               >
                 <Upload className="size-4 text-zinc-500" aria-hidden="true" />
-                Upload Image
+                Upload from Gallery
               </button>
             </div>
 
